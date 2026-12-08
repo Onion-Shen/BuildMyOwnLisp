@@ -1,0 +1,24 @@
+# 构建产物（可用 ./scripts/clean.sh 一键清理）
+build/
+build-*/
+
+# 原版 C 实现的产物
+lisp/a.out
+lisp/a.out.dSYM/
+*.dSYM/
+
+# 打包输出（正常落在 build/ 内，这里是兜底）
+lispy-*.tar.gz
+lispy-*.zip
+
+# 工具缓存 / 生成文件
+.cache/
+Testing/
+CMakeUserPresets.json
+
+# macOS
+.DS_Store
+
+# 编辑器
+*.swp
+.vscode/*.log

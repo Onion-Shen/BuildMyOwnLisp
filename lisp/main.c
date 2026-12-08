@@ -1,8 +1,34 @@
+/*
+ * Lispy —— 《Build Your Own Lisp》的 C 实现。
+ *
+ * 与书中版本相比，这里修复了几处真实缺陷（详见 docs/c-implementation.md）：
+ *   - readline 在 Ctrl-D（EOF）时返回 NULL，书中代码直接 add_history / mpc_parse，
+ *     导致空指针解引用段错误；
+ *   - 整数取负、除法在 LONG_MIN 上的未定义行为；
+ *   - 错误信息 512 字节固定缓冲会截断；
+ *   - makefile 的 clean 不幂等、只认 -ledit、没有测试/消毒器目标。
+ *
+ * 文件按“值 → 环境 → 内建函数 → 求值 → 读取 → 入口”的顺序组织。
+ */
+#include <errno.h>
+#include <limits.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include "./lib/mpc.h"
+
+/* macOS 自带 libedit；Linux 通常装 GNU readline。
+ * 由 makefile 探测后定义 USE_EDITLINE，两套头文件的 API 是兼容的。 */
+#if defined(USE_EDITLINE)
+#include <editline/readline.h>
+#else
 #include <readline/readline.h>
 #include <readline/history.h>
+#endif
 
-/* Parser Declariations */
+/* Parser Declarations */
 mpc_parser_t *Lispy;
 
 /* Forward Declarations */
@@ -11,7 +37,9 @@ struct lenv;
 typedef struct lval lval;
 typedef struct lenv lenv;
 
-#pragma mark-- Lisp Value
+/* ================================================================
+ * 1. Lisp 值
+ * ================================================================ */
 enum LispValueType
 {
   LVAL_ERR = 0,
@@ -58,11 +86,18 @@ lval *lval_err(char *fmt, ...)
 {
   lval *v = malloc(sizeof(lval));
   v->type = LVAL_ERR;
+
+  /* 先量出格式化后的长度再分配。书中的固定 512 字节缓冲会把长错误
+   * （比如很长的文件名）截断。vsnprintf(NULL, 0, ...) 只计算长度。 */
   va_list va;
   va_start(va, fmt);
-  v->err = malloc(512);
-  vsnprintf(v->err, 511, fmt, va);
-  v->err = realloc(v->err, strlen(v->err) + 1);
+  va_list sizing;
+  va_copy(sizing, va);
+  int len = vsnprintf(NULL, 0, fmt, sizing);
+  va_end(sizing);
+
+  v->err = malloc((size_t)len + 1);
+  vsnprintf(v->err, (size_t)len + 1, fmt, va);
   va_end(va);
   return v;
 }
@@ -106,7 +141,7 @@ lval *lval_lambda(lval *formals, lval *body)
   return v;
 }
 
-lval *lval_sexpr()
+lval *lval_sexpr(void)
 {
   lval *v = malloc(sizeof(lval));
   v->type = LVAL_SEXPR;
@@ -115,7 +150,7 @@ lval *lval_sexpr()
   return v;
 }
 
-lval *lval_qexpr()
+lval *lval_qexpr(void)
 {
   lval *v = malloc(sizeof(lval));
   v->type = LVAL_QEXPR;
@@ -391,7 +426,9 @@ char *ltype_name(int t)
   }
 }
 
-#pragma mark -- Lisp Environment
+/* ================================================================
+ * 2. 环境（作用域链）
+ * ================================================================ */
 struct lenv
 {
   lenv *par;
@@ -400,7 +437,7 @@ struct lenv
   lval **vals;
 };
 
-lenv *lenv_new()
+lenv *lenv_new(void)
 {
   lenv *e = malloc(sizeof(lenv));
   e->par = NULL;
@@ -489,7 +526,9 @@ void lenv_def(lenv *e, lval *k, lval *v)
   lenv_put(e, k, v);
 }
 
-#pragma mark-- Builtins
+/* ================================================================
+ * 3. 内建函数
+ * ================================================================ */
 #define LASSERT(args, cond, fmt, ...)         \
   if (!(cond))                                \
   {                                           \
@@ -605,8 +644,15 @@ lval *builtin_op(lenv *e, lval *a, char *op)
 
   lval *x = lval_pop(a, 0);
 
+  /* 一元负号：(- 5) => -5。-LONG_MIN 在 C 里是未定义行为，显式拦下。 */
   if ((strcmp(op, "-") == 0) && a->count == 0)
   {
+    if (x->num == LONG_MIN)
+    {
+      lval_del(x);
+      lval_del(a);
+      return lval_err("Integer Overflow.");
+    }
     x->num = -x->num;
   }
 
@@ -616,6 +662,7 @@ lval *builtin_op(lenv *e, lval *a, char *op)
 
     if (strcmp(op, "+") == 0)
     {
+      /* 加减乘的溢出依赖 makefile 里的 -fwrapv：按补码回绕，而不是 UB */
       x->num += y->num;
     }
     if (strcmp(op, "-") == 0)
@@ -633,6 +680,14 @@ lval *builtin_op(lenv *e, lval *a, char *op)
         lval_del(x);
         lval_del(y);
         x = lval_err("Division By Zero.");
+        break;
+      }
+      /* LONG_MIN / -1 同样会溢出（x86 上直接 SIGFPE） */
+      if (x->num == LONG_MIN && y->num == -1)
+      {
+        lval_del(x);
+        lval_del(y);
+        x = lval_err("Integer Overflow.");
         break;
       }
       x->num /= y->num;
@@ -804,7 +859,7 @@ lval *builtin_load(lenv *e, lval *a)
     mpc_err_delete(r.error);
 
     /* Create new error message using it */
-    lval *err = lval_err("Could not load Library %s", err_msg);
+    lval *err = lval_err("Could not load Library: %s", err_msg);
     free(err_msg);
     lval_del(a);
 
@@ -887,7 +942,9 @@ void lenv_add_builtins(lenv *e)
   lenv_add_builtin(e, "print", builtin_print);
 }
 
-#pragma mark-- Evaluation
+/* ================================================================
+ * 4. 求值
+ * ================================================================ */
 lval *lval_call(lenv *e, lval *f, lval *a)
 {
 
@@ -958,6 +1015,9 @@ lval *lval_call(lenv *e, lval *f, lval *a)
 
   if (f->formals->count == 0)
   {
+    /* 书中采用动态作用域：调用时把“调用者的环境”接到闭包环境上，
+     * 因此嵌套 lambda 无法捕获定义时的变量。C++ 版已改为词法作用域，
+     * 差异见 docs/architecture.md 与 docs/c-implementation.md。 */
     f->env->par = e;
     return builtin_eval(f->env, lval_add(lval_sexpr(), lval_copy(f->body)));
   }
@@ -1023,7 +1083,9 @@ lval *lval_eval(lenv *e, lval *v)
   return v;
 }
 
-#pragma mark-- Reading
+/* ================================================================
+ * 5. 从 mpc 语法树读取为 lval
+ * ================================================================ */
 lval *lval_read_num(mpc_ast_t *t)
 {
   errno = 0;
@@ -1109,16 +1171,24 @@ lval *lval_read(mpc_ast_t *t)
   return x;
 }
 
-#pragma mark-- main
-int main(int argc, char **argv)
+/* ================================================================
+ * 6. 解析器初始化与入口
+ * ================================================================ */
+
+/* 这些解析器只在 init/free 里用，放在文件作用域是为了让测试
+ * （tests/test_lispy.c 直接 #include 本文件）复用同一套初始化。 */
+static mpc_parser_t *Number, *Symbol, *String, *Comment;
+static mpc_parser_t *Sexpr, *Qexpr, *Expr;
+
+static void lispy_parsers_init(void)
 {
-  mpc_parser_t *Number = mpc_new("number");
-  mpc_parser_t *Symbol = mpc_new("symbol");
-  mpc_parser_t *String = mpc_new("string");
-  mpc_parser_t *Comment = mpc_new("comment");
-  mpc_parser_t *Sexpr = mpc_new("sexpr");
-  mpc_parser_t *Qexpr = mpc_new("qexpr");
-  mpc_parser_t *Expr = mpc_new("expr");
+  Number = mpc_new("number");
+  Symbol = mpc_new("symbol");
+  String = mpc_new("string");
+  Comment = mpc_new("comment");
+  Sexpr = mpc_new("sexpr");
+  Qexpr = mpc_new("qexpr");
+  Expr = mpc_new("expr");
   Lispy = mpc_new("lispy");
 
   mpca_lang(MPCA_LANG_DEFAULT,
@@ -1134,19 +1204,43 @@ int main(int argc, char **argv)
       lispy   : /^/ <expr>* /$/ ;                  \
       ",
             Number, Symbol, String, Comment, Sexpr, Qexpr, Expr, Lispy);
+}
+
+static void lispy_parsers_free(void)
+{
+  mpc_cleanup(8, Number, Symbol, String, Comment, Sexpr, Qexpr, Expr, Lispy);
+}
+
+int main(int argc, char **argv)
+{
+  lispy_parsers_init();
 
   lenv *e = lenv_new();
   lenv_add_builtins(e);
 
-  if (argc == 1) /* Interactive Prompt */
-  {
-    puts("Lispy Version 1.0");
-    puts("Press Ctrl+c to Exit\n");
+  int status = 0;
 
-    while (1)
+  if (argc == 1) /* 交互式 REPL */
+  {
+    puts("Lispy Version 1.0 (C99)");
+    puts("Press Ctrl+D to exit\n");
+
+    for (;;)
     {
       char *input = readline("lispy> ");
-      add_history(input);
+
+      /* readline 在 EOF（Ctrl-D）时返回 NULL。书中代码直接
+       * add_history(input) 并把它交给 mpc_parse，会解引用空指针崩溃。 */
+      if (!input)
+      {
+        break;
+      }
+
+      /* 空行不写入历史，其余行交给 readline 管理内存 */
+      if (input[0] != '\0')
+      {
+        add_history(input);
+      }
 
       mpc_result_t r;
       if (mpc_parse("<stdin>", input, Lispy, &r))
@@ -1166,27 +1260,26 @@ int main(int argc, char **argv)
       free(input);
     }
   }
-  else if (argc >= 2) /* Supplied with list of files */
+  else /* 以文件作为参数：逐个 load */
   {
-    /* loop over each supplied filename (starting from 1) */
     for (int i = 1; i < argc; i++)
     {
-      /* Argument list with a single argument, the filename */
       lval *args = lval_add(lval_sexpr(), lval_str(argv[i]));
 
-      /* Pass to builtin load and get the result */
       lval *x = builtin_load(e, args);
 
-      /* If the result is an error be sure to print it */
+      /* 读文件失败或语法错误会让 builtin_load 返回 Error；
+       * 此时打印错误并最终以非 0 退出，便于脚本/CI 判断。 */
       if (x->type == LVAL_ERR)
       {
         lval_println(x);
+        status = 1;
       }
       lval_del(x);
     }
   }
 
   lenv_del(e);
-  mpc_cleanup(8, Number, Symbol, String, Comment, Sexpr, Qexpr, Expr, Lispy);
-  return 0;
+  lispy_parsers_free();
+  return status;
 }

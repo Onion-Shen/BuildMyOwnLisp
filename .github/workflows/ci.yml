@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  # 测试环境：Debug 构建 + 单元测试 + 端到端脚本测试
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libreadline-dev
+
+      - name: Install dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja
+
+      - name: Configure
+        run: cmake --preset debug
+
+      - name: Build
+        run: cmake --build --preset debug
+
+      - name: Test
+        run: ctest --preset debug
+
+      # 构建只允许写入 build/（已被 .gitignore 覆盖）。
+      # 若源码树出现任何未跟踪/修改的文件，说明构建污染了工作区。
+      - name: Ensure source tree is clean
+        run: test -z "$(git status --porcelain)"
+
+  # 内存 / 未定义行为检查
+  sanitizers:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Configure
+        run: cmake --preset asan
+      - name: Build
+        run: cmake --build --preset asan
+      - name: Test
+        run: ctest --preset asan
+
+  # 原版 C 实现：构建 + 单元测试 + REPL/文件模式集成测试
+  c-implementation:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libreadline-dev
+
+      - name: Build and test (C)
+        run: make -C lisp test
+
+      # ASan/UBSan 只在 macOS 上跑（与本地验证环境一致）；
+      # Linux 上 make asan 默认还会启用 leak 检测，可按需手动执行。
+      - name: Sanitizers (C)
+        if: runner.os == 'macOS'
+        run: make -C lisp asan
+
+      - name: Ensure source tree is clean
+        run: test -z "$(git status --porcelain)"
+
+  # 发布环境：Release 构建、测试、打包
+  release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja
+        run: brew install ninja
+      - name: Configure
+        run: cmake --preset release
+      - name: Build
+        run: cmake --build --preset release
+      - name: Test
+        run: ctest --preset release
+      # 打出来的安装树/包只包含 install 规则里的文件；
+      # 同时确认源码树没有被构建过程写入任何东西。
+      - name: Ensure source tree is clean
+        run: test -z "$(git status --porcelain)"
+      - name: Package
+        run: cd build/release && cpack
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: lispy-release
+          path: |
+            build/release/*.tar.gz
+            build/release/*.zip

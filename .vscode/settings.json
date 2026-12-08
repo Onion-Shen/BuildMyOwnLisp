@@ -1,5 +1,12 @@
 {
     "files.associations": {
-        "readline.h": "c"
-    }
+        "readline.h": "c",
+        "*.lisp": "plaintext"
+    },
+
+    // 具体头文件路径与 C++ 标准由 c_cpp_properties.json 提供；
+    // 这里仅设置 IntelliSense 的默认值。
+    // 提示：安装 ms-vscode.cmake-tools 后它会自动识别根目录的 CMakePresets.json。
+    "C_Cpp.default.cppStandard": "c++20",
+    "C_Cpp.default.cStandard": "c17"
 }

@@ -1,0 +1,106 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "cmake: configure (debug)",
+            "type": "shell",
+            "command": "cmake --preset debug",
+            "problemMatcher": []
+        },
+        {
+            // 启动调试前的默认构建任务（launch.json 的 preLaunchTask 会引用它）。
+            // 先确保完成 configure，再构建；configure 是幂等的，重复执行很快。
+            "label": "cmake: build (debug)",
+            "type": "shell",
+            "command": "cmake --build --preset debug",
+            "dependsOn": ["cmake: configure (debug)"],
+            "group": { "kind": "build", "isDefault": true },
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "ctest (debug)",
+            "type": "shell",
+            "command": "ctest --preset debug --output-on-failure",
+            "dependsOn": ["cmake: build (debug)"],
+            "group": { "kind": "test", "isDefault": true },
+            "problemMatcher": []
+        },
+        {
+            "label": "cmake: build (asan)",
+            "type": "shell",
+            "command": "cmake --preset asan && cmake --build --preset asan",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "ctest (asan)",
+            "type": "shell",
+            "command": "ctest --preset asan --output-on-failure",
+            "problemMatcher": []
+        },
+        {
+            "label": "cmake: build (release)",
+            "type": "shell",
+            "command": "cmake --preset release && cmake --build --preset release",
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "ctest (release)",
+            "type": "shell",
+            "command": "ctest --preset release --output-on-failure",
+            "problemMatcher": []
+        },
+        {
+            "label": "package (release)",
+            "type": "shell",
+            "command": "cmake --preset release && cmake --build --preset release && cd build/release && cpack",
+            "problemMatcher": []
+        },
+        {
+            // 从"只有源码"的状态完整走一遍发布流程，保证包内不会混入旧产物。
+            "label": "release: 从零构建并打包",
+            "type": "shell",
+            "command": "./scripts/clean.sh && cmake --preset release && cmake --build --preset release && ctest --preset release --output-on-failure && cd build/release && cpack",
+            "problemMatcher": []
+        },
+        {
+            "label": "clean: 清理中间产物",
+            "type": "shell",
+            "command": "./scripts/clean.sh",
+            "problemMatcher": []
+        },
+        {
+            "label": "clean: 预览将删除的内容",
+            "type": "shell",
+            "command": "./scripts/clean.sh --dry-run",
+            "problemMatcher": []
+        },
+        {
+            "label": "make (原版 C)",
+            "type": "shell",
+            "command": "make",
+            "options": { "cwd": "${workspaceFolder}/lisp" },
+            "problemMatcher": ["$gcc"]
+        },
+        {
+            "label": "make test (原版 C)",
+            "type": "shell",
+            "command": "make test",
+            "options": { "cwd": "${workspaceFolder}/lisp" },
+            "problemMatcher": []
+        },
+        {
+            "label": "make asan (原版 C)",
+            "type": "shell",
+            "command": "make asan",
+            "options": { "cwd": "${workspaceFolder}/lisp" },
+            "problemMatcher": []
+        },
+        {
+            "label": "make clean (原版 C)",
+            "type": "shell",
+            "command": "make clean",
+            "options": { "cwd": "${workspaceFolder}/lisp" },
+            "problemMatcher": []
+        }
+    ]
+}

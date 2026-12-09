@@ -2,7 +2,24 @@
 
 #include <utility>
 
+#include "lispy/gc.hpp"
+
 namespace lispy {
+
+// 所有环境都登记到回收器：闭包成环时，单靠 shared_ptr 无法回收。
+Env::Env(EnvPtr parent) : parent_(std::move(parent))
+{
+  gc::collector().add_env(this);
+}
+
+Env::~Env() { gc::collector().remove_env(this); }
+
+void Env::gc_detach_children(EnvPtr &parent_out,
+                             std::unordered_map<std::string, Value> &vars_out)
+{
+  parent_out = std::move(parent_);
+  vars_out = std::move(vars_);
+}
 
 std::optional<Value> Env::lookup(const std::string &name) const
 {

@@ -1,17 +1,38 @@
 #include "lispy/value.hpp"
 
 #include <stdexcept>
+#include <utility>
+
+#include "lispy/gc.hpp"
 
 namespace lispy {
+
+Function::Function(std::vector<std::string> params_, std::optional<std::string> rest_,
+                   Value body_, EnvPtr env_)
+    : params(std::move(params_)), rest(std::move(rest_)), body(std::move(body_)),
+      env(std::move(env_))
+{
+  gc::collector().add_function(this);
+}
+
+Function::~Function() { gc::collector().remove_function(this); }
+
+void Function::gc_detach_children(EnvPtr &env_out, Value &body_out)
+{
+  env_out = std::move(env);
+  body_out = std::move(body);
+}
 
 Value Value::lambda(std::vector<std::string> params,
                     std::optional<std::string> rest,
                     Value body,
                     EnvPtr env)
 {
-  auto fn = std::make_shared<Function>(Function{
-      std::move(params), std::move(rest), std::move(body), std::move(env)});
-  return Value(std::move(fn));
+  // 必须在最终对象上就地构造：make_shared 会直接调用 Function 的构造函数，
+  // 从而完成登记。若先建临时对象再拷贝（而拷贝已被禁止），注册表里保存的
+  // 就是临时对象的地址，GC 永远找不到真正的函数对象。
+  return Value(std::make_shared<Function>(std::move(params), std::move(rest),
+                                          std::move(body), std::move(env)));
 }
 
 Value Value::builtin(std::shared_ptr<Builtin> fn)

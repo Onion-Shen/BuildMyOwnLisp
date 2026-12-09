@@ -221,7 +221,8 @@ static void test_my_feature(lenv *e)
 | 解析 | vendored mpc 语法定义 | 手写词法 + 递归下降，错误带行列号 |
 | 值表示 | 带 `type` 的结构体 + `void` 风格字段 | `std::variant`，类型安全 |
 | 作用域 | 动态作用域（调用时接调用者环境） | 词法作用域（闭包捕获定义环境） |
-| 环境生命周期 | 裸指针 + 复制 | `shared_ptr`，自动释放 |
+| 环境生命周期 | 裸指针 + 复制 | `shared_ptr` + 标记-清除环回收 |
+| 深递归 | 每层一个 C 栈帧，尾递归也会溢出 | 尾调用优化（TCO），尾递归常数栈深 |
 | 错误信息 | 书中文本 | 基本一致，个别文案更明确 |
 | 测试 | 自制断言 + shell 集成测试 | Catch2 + CTest |
 | 构建 | makefile | CMake presets + CPack |
@@ -229,6 +230,9 @@ static void test_my_feature(lenv *e)
 作用域差异的实际影响：C 版里嵌套 lambda 不能捕获定义时的变量，例如
 `(\ {x} {\ {y} {+ x y}})` 返回的函数在 C 版中看不到 `x`；C++ 版可以。
 保留 C 版行为是为了和书中章节对照，需要闭包语义请用 C++ 版。
+
+GC 与 TCO 只实现在 C++ 版：C 版继续用手动 `lval_del`，保持与书中章节一致；
+两者的机制见 [gc-and-tco.md](gc-and-tco.md)。
 
 ---
 

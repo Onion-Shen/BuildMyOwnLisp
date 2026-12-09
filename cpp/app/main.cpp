@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "lispy/gc.hpp"
 #include "lispy/lispy.hpp"
 
 #if defined(LISPY_HAVE_READLINE)
@@ -62,6 +63,10 @@ int run_repl(const lispy::EnvPtr &env)
     {
       std::cerr << "Parse error: " << e.what() << '\n';
     }
+
+    // 安全点：一行求值完成、结果已打印并销毁，此时回收不可达的引用环。
+    // 求值过程中不能收集——C++ 栈上的 Value 不是 GC 的根。
+    lispy::gc::collect(env);
   }
 
   std::cout << '\n';
@@ -73,12 +78,16 @@ int run_files(const lispy::EnvPtr &env, const std::vector<std::string> &paths)
   int exit_code = 0;
   for (const std::string &path : paths)
   {
-    const lispy::Value result = lispy::load_file(env, path);
-    if (result.is_error())
     {
-      std::cerr << lispy::to_string(result) << '\n';
-      exit_code = 1;
+      const lispy::Value result = lispy::load_file(env, path);
+      if (result.is_error())
+      {
+        std::cerr << lispy::to_string(result) << '\n';
+        exit_code = 1;
+      }
     }
+    // 每个文件执行完毕同样是一个安全点。
+    lispy::gc::collect(env);
   }
   return exit_code;
 }

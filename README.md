@@ -4,7 +4,8 @@
 
 - `lisp/` —— 原版 C 实现（单文件 `main.c` + makefile），保留作对照参考；
 - `cpp/`  —— **C++20 重构版**：`std::variant` 值类型、手写解析器（不再依赖 mpc）、
-  CMake + CTest + Catch2、Debug/Sanitizer/Release 三套构建环境、完整中文文档。
+  CMake + CTest + Catch2、Debug/Sanitizer/Release 三套构建环境、完整中文文档；
+  引用计数 + 标记-清除环回收、尾调用优化（TCO）。
 
 ## 快速开始
 
@@ -53,6 +54,7 @@ REPL 里按 `Ctrl+D` 退出（两份实现都已修复 Ctrl-D 段错误）。
 | [docs/lisp-guide.md](docs/lisp-guide.md) | Lisp 入门：语法、Q-表达式、闭包、递归、与 C/JS/Python 对照、练习 |
 | [docs/compilation.md](docs/compilation.md) | 编译流程：预处理→编译→汇编→链接、CMake、测试环境、发布环境、调试 |
 | [docs/architecture.md](docs/architecture.md) | 实现架构：value/env/eval/parser 设计、与 C 原版的差异清单 |
+| [docs/gc-and-tco.md](docs/gc-and-tco.md) | 垃圾回收与尾调用优化：为什么需要、方案对比、实现地图、安全点、动手实验 |
 | [docs/c-implementation.md](docs/c-implementation.md) | 原版 C 实现：构建、make test/asan、修复记录、与 C++ 版差异 |
 
 ## 目录结构
@@ -104,14 +106,16 @@ make clean    # 删除 build/、a.out、.dSYM
 
 ```bash
 # C++20 版
-./build/debug/cpp/lispy_tests            # 全部用例（76 个测试用例）
+./build/debug/cpp/lispy_tests            # 全部用例（89 个测试用例）
 ./build/debug/cpp/lispy_tests "[eval]"   # 按标签过滤
+./build/debug/cpp/lispy_tests "[gc]"     # 引用环回收
+./build/debug/cpp/lispy_tests "[tco]"    # 尾调用优化
 
 # 原版 C
 cd lisp && make test                     # 41 个断言 + 5 项集成检查
 ```
 
-C++ 单元测试覆盖解析、打印、环境、求值、内建函数、文件加载与错误路径；
+C++ 单元测试覆盖解析、打印、环境、求值、内建函数、文件加载、GC 与 TCO；
 `ctest` 还包含用编译产物执行 `examples/demo.lisp` 的端到端冒烟测试。
 C 版测试复用同一套语义用例，并额外覆盖 EOF、退出码和 `LONG_MIN` 边界。
 

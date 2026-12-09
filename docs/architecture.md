@@ -24,6 +24,7 @@
 
    builtins.cpp：把 +、head、if、load… 注册进 Env
    value.cpp   ：Value 类型本身（构造、类型名、相等比较）
+   gc.cpp      ：登记 Env/Function，在安全点回收不可达的引用环
 ```
 
 数据流是单向的：解析 → 求值 → 打印。求值过程中产生的错误也是普通 `Value`，
@@ -125,21 +126,33 @@ auto call_env = std::make_shared<Env>(function.env); // 父作用域 = 定义环
 ### 共享与生命周期
 
 环境用 `shared_ptr` 管理，因为闭包可能比创建它的栈帧活得更久。
-注意：如果把函数保存在它自己捕获的环境里（全局递归函数就是这种情况），
-会形成 `Env -> Value -> Function -> Env` 的引用环，进程退出时不会自动释放。
-对解释器/REPL 场景无实际影响；若要做长期运行的库，可以在关闭时手动清空根环境，
-或把 `Function::env` 改成 `weak_ptr`（但会牺牲“环境已释放后函数仍可用”的语义）。
+引用计数能即时释放普通闭包，但处理不了引用环：把函数保存在它自己捕获的
+环境里（局部递归定义、返回的局部闭包等），会形成
+`Env -> Value -> Function -> Env` 的环，计数永远不为 0。
+
+C++ 版为此加了一个**标记-清除环回收器**（`gc.hpp` / `gc.cpp`）：
+
+- `Env` / `Function` 构造时登记、析构时注销；
+- `gc::collect(root)` 从根环境标记可达对象，再把不可达对象的内部引用
+  移到临时容器，最后统一销毁、打断引用环；
+- 收集只发生在**安全点**（REPL 每行、每个文件之后），因为求值过程中
+  C++ 栈上的 `Value` 不是根。
+
+完整设计与安全点契约见 [gc-and-tco.md](gc-and-tco.md) 第 1～5 节。
 
 ---
 
 ## 4. 求值器
 
-`cpp/src/eval.cpp` 的三个函数：
+`cpp/src/eval.cpp` 对外只有两个函数，内部另有 `tail_form` / `apply_call`：
 
 ```cpp
-Value evaluate(const EnvPtr &env, Value expr);
-Value eval_sexpr(const EnvPtr &env, std::vector<Value> items); // 内部
+Value evaluate(const EnvPtr &env, Value expr);                    // 求值循环
 Value call(const EnvPtr &env, const Value &fn, std::vector<Value> args);
+
+// 内部：
+std::optional<Value> tail_form(...);        // if / eval 的尾位置特判
+CallOutcome apply_call(...);                // variant<Value, TailCall>
 ```
 
 求值规则（与原版 lval_eval 对应）：
@@ -147,20 +160,33 @@ Value call(const EnvPtr &env, const Value &fn, std::vector<Value> args);
 1. **符号**：`env->lookup`；找不到 → `Error("Unbound Symbol 'x'")`；
 2. **S-表达式**：逐个求值子项，遇到 Error 立即返回（短路）；
    - 空 → 返回 `()`；
-   - 只有一个元素 → 返回该元素的求值结果（**不调用**）；
-   - 否则第一项必须是函数，其余作为实参交给 `call`；
+   - 只有一个元素 → 把该元素设为下一轮表达式继续求值（**不调用**）；
+   - 否则第一项必须是函数，其余作为实参交给 `apply_call`；
 3. **其他**（数字、字符串、Q-表达式、函数）：自求值，原样返回。
 
-`call` 的职责：
+`apply_call` 的职责与原来的 `call` 相同，但把“求值函数体”作为 `TailCall`
+交还给调用者：
 
-- 内建函数：直接调用；
+- 内建函数：直接调用，返回 `Value`；
 - 用户 lambda：
   - 实参不足 → **部分应用**：把已给的参数绑进新环境，返回新函数；
-  - 实参足够 → 绑定固定参数，`&` 变参打包成 Q-表达式，求值函数体；
+  - 实参足够 → 绑定固定参数，`&` 变参打包成 Q-表达式，返回
+    `TailCall{call_env, body}`；
   - 无变参却多给实参 → 错误。
 
 错误一律作为 `Value::Error` 返回，因此 `if` 可以只求值一个分支、
 `load` 可以跳过出错表达式继续执行。
+
+### 尾调用优化
+
+`evaluate` 是一个循环：当前环境与当前表达式是循环变量。`apply_call` 返回
+`TailCall` 时，循环只做两次赋值（换环境、换表达式）然后 `continue`，
+不会在 C++ 栈上新增帧。`if` / `eval` 在循环内被特判为“跳到下一个表达式”，
+因此 `(if ... (f ...) ...)` 里的尾调用同样是常数栈深；用户重定义 `if` 时
+特判自动失效。单元素表达式也改为 `continue`，避免分支多压一帧。
+
+非尾递归不受影响（结果还要参与外层运算），仍受栈深限制。
+细节和局限见 [gc-and-tco.md](gc-and-tco.md) 第 6 节。
 
 ---
 
@@ -229,6 +255,8 @@ program := expr*
 | 7 | `load` 打印的运行时错误走 stdout | 走 stderr | 便于脚本区分输出与错误 |
 | 8 | `(+ )`、`(join)` 等零参数路径会越界（不可达但危险） | 防御性返回错误 | 健壮性 |
 | 9 | 注释是语法树节点 | 词法阶段跳过 | 简化 |
+| 10 | 手动 `lval_del`，无引用环概念 | `shared_ptr` + 标记-清除环回收（安全点收集） | 长期运行不漏环 |
+| 11 | 无尾调用优化，深递归栈溢出 | 蹦床 + `if`/`eval` 特判，尾递归常数栈深 | 递归即循环 |
 
 保留的原版特性（不是 bug，是设计）：
 
@@ -246,8 +274,9 @@ program := expr*
 | ---- | ------------ | ---- |
 | `include/lispy/value.hpp` | 1 | 值的表示，最重要的数据结构 |
 | `src/value.cpp` | 2 | 构造函数、类型名、相等比较 |
-| `include/lispy/env.hpp` + `src/env.cpp` | 3 | 作用域链 |
-| `src/eval.cpp` | 4 | 求值核心（短小） |
+| `include/lispy/env.hpp` + `src/env.cpp` | 3 | 作用域链、登记/注销 |
+| `include/lispy/gc.hpp` + `src/gc.cpp` | 3.5 | 引用环回收（标记-清除） |
+| `src/eval.cpp` | 4 | 求值核心（循环 + 尾调用） |
 | `src/builtins.cpp` | 5 | 各内建函数与错误检查 |
 | `src/parser.cpp` | 6 | 词法与语法分析 |
 | `src/printer.cpp` | 7 | 打印 |
@@ -264,6 +293,8 @@ program := expr*
 - **求值测试**用 `test_util.hpp` 的 `Machine`（独立环境 + 全部内建函数），
   通过源码字符串驱动，断言结果值或错误文本；
 - **错误文本**被逐字断言——因为对语言使用者来说，错误信息也是接口；
+- **GC 测试**（`[gc]`）用登记表计数断言“不可达环被回收、可达环不被回收”；
+- **TCO 测试**（`[tco]`）用 5～10 万层尾递归直接验证栈深恒定；
 - **端到端测试**（CTest `demo_script`）验证可执行文件真的能跑 `.lisp` 文件；
 - **ASan/UBSan** 在运行时兜底内存问题。
 

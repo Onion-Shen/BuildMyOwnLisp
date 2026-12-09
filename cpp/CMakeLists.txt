@@ -3,6 +3,7 @@
 add_library(lispy_core STATIC
   src/value.cpp
   src/env.cpp
+  src/gc.cpp
   src/parser.cpp
   src/printer.cpp
   src/eval.cpp
@@ -57,6 +58,8 @@ if(LISPY_BUILD_TESTS)
     tests/test_eval.cpp
     tests/test_builtins.cpp
     tests/test_load.cpp
+    tests/test_gc.cpp
+    tests/test_tco.cpp
   )
 
   target_link_libraries(lispy_tests PRIVATE lispy_core)

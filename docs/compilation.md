@@ -181,9 +181,13 @@ cmake --preset asan && cmake --build --preset asan && ctest --preset asan
 | `tests/test_eval.cpp`    | 求值、算术、闭包、变参、部分应用、递归、条件  |
 | `tests/test_builtins.cpp`| list/head/tail/join/eval/print/error          |
 | `tests/test_load.cpp`    | `load` 成功、失败、文件内错误继续执行         |
+| `tests/test_gc.cpp`      | 不可达环被回收、可达环保留、登记表计数一致    |
+| `tests/test_tco.cpp`     | 5～10 万层尾递归、互递归、错误文本不变        |
 
 `demo_script` 是端到端测试：用编译出来的 `lispy` 可执行文件跑
 `cpp/examples/demo.lisp`，检查输出里有 `demo ok`。
+
+GC 与 TCO 的原理、安全点契约和实验步骤见 [gc-and-tco.md](gc-and-tco.md)。
 
 ### 5.4 新增一个测试
 
@@ -306,7 +310,9 @@ CI 里也有对应保障：构建 + 测试完成后执行 `git status --porcelai
 
 断点建议：
 
-- `cpp/src/eval.cpp`：`evaluate` / `call`，观察值的流转；
+- `cpp/src/eval.cpp`：`evaluate` / `apply_call`，观察值的流转；尾递归时
+  调用栈里只有一层 `evaluate`，循环变量 `expr`/`current` 会不断变化；
+- `cpp/src/gc.cpp`：`Collector::collect` / `mark_value`，观察标记与清扫；
 - `cpp/src/parser.cpp`：`Parser::parse_expr`，观察 token 如何变成树；
 - `cpp/src/builtins.cpp`：任意内建函数，观察参数检查。
 

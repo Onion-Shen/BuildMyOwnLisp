@@ -1,6 +1,7 @@
 #pragma once
 
 #include <concepts>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -15,6 +16,10 @@ namespace lispy {
 class Env;
 struct Function;
 struct Builtin;
+
+namespace gc {
+class Collector;
+}
 
 /// 环境用 shared_ptr 共享：闭包需要让函数体“记住”定义时的环境。
 using EnvPtr = std::shared_ptr<Env>;
@@ -155,12 +160,35 @@ private:
  * 与原版的区别：原版把“环境”存进 lval 并靠动态作用域（调用时把
  * f->env->par 指向调用方环境）解析自由变量；这里我们直接保存定义时
  * 的环境 EnvPtr，实现真正的词法作用域（闭包）。
+ *
+ * 生命周期：函数对象构造时登记到 gc::Collector，析构时注销。为了
+ * 保证“一个对象只登记一次”，它禁止复制，只能由 shared_ptr 持有；
+ * 请始终用 std::make_shared<Function>(...) 直接构造最终对象。
  */
 struct Function {
+  Function(std::vector<std::string> params,
+           std::optional<std::string> rest,
+           Value body,
+           EnvPtr env);
+  ~Function();
+
+  Function(const Function &) = delete;
+  Function &operator=(const Function &) = delete;
+
   std::vector<std::string> params;         ///< 固定参数名
   std::optional<std::string> rest;         ///< & 之后的变参名，可为空
   Value body;                              ///< 函数体，通常是一个 QExpr
   EnvPtr env;                              ///< 定义时所在环境（闭包）
+
+private:
+  friend class gc::Collector;
+
+  /// 标记-清除用的轮次标记；0 表示本轮之外（从未被标记）。
+  std::size_t gc_epoch = 0;
+
+  /// 把环境和函数体移出到调用方，用来打破引用环（只由 GC 调用）。
+  /// 移动期间引用计数不变，调用方销毁这些值时才触发级联析构。
+  void gc_detach_children(EnvPtr &env_out, Value &body_out);
 };
 
 /// 内建函数。名字用于错误信息和打印。

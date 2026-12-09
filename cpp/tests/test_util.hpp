@@ -6,6 +6,7 @@
 #include <string_view>
 #include <utility>
 
+#include "lispy/gc.hpp"
 #include "lispy/lispy.hpp"
 
 namespace lispy::test {
@@ -35,6 +36,14 @@ public:
   std::string eval_to_string(std::string_view source) {
     return to_string(eval(source));
   }
+
+  /**
+   * 在安全点触发一次循环回收，返回回收的对象数。
+   *
+   * 注意：调用前必须先销毁测试里持有的 Value（尤其是 lambda），
+   * 否则 GC 看不到这个根，会把仍然需要的闭包当垃圾收掉。
+   */
+  std::size_t collect() { return gc::collect(env_); }
 
 private:
   EnvPtr env_;
